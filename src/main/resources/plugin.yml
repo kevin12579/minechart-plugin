@@ -1,0 +1,15 @@
+name: Minechart
+version: '${version}'
+main: gg.minechart.plugin.MinechartPlugin
+api-version: '1.13'
+description: 마인차트 추천 보상 · 접속 통계 · 전달 확인
+website: https://minechart.kr
+softdepend: [Votifier, VotifierPlus]
+commands:
+  minechart:
+    description: 마인차트 연결 상태를 보거나 설정을 다시 읽어요
+    usage: /minechart <status|reload>
+    permission: minechart.admin
+permissions:
+  minechart.admin:
+    default: op

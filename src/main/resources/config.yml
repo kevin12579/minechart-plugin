@@ -1,0 +1,12 @@
+# 마인차트 플러그인 설정. 고친 뒤 /minechart reload
+#
+# 마인차트 대시보드 › 플러그인 연동에서 받은 키를 넣으세요. 키는 한 번만 보여 줘요 — 잃어버렸으면 다시 받으면 돼요.
+api-key: ''
+
+# 바꿀 일이 없어요.
+api-url: 'https://minechart.kr'
+
+vote-rewards:
+  # 마인차트 추천에 이 플러그인이 보상을 줘요. 무엇을 줄지는 rewards.yml.
+  # VotingPlugin 같은 보상 플러그인을 이미 쓰고 있다면 한쪽만 켜세요 — 둘 다 켜면 보상이 두 번 나가요.
+  enabled: true
