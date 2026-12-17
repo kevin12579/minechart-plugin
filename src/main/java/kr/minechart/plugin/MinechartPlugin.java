@@ -1,4 +1,4 @@
-package gg.minechart.plugin;
+package kr.minechart.plugin;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;

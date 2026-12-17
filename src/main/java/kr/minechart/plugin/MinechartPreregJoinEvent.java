@@ -1,4 +1,4 @@
-package gg.minechart.plugin;
+package kr.minechart.plugin;
 
 import java.util.UUID;
 import org.bukkit.event.Event;

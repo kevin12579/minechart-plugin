@@ -1,6 +1,6 @@
 name: Minechart
 version: '${version}'
-main: gg.minechart.plugin.MinechartPlugin
+main: kr.minechart.plugin.MinechartPlugin
 api-version: '1.13'
 description: 마인차트 추천 보상 · 접속 통계 · 전달 확인
 website: https://minechart.kr

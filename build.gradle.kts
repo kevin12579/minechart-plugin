@@ -3,7 +3,7 @@ plugins {
     java
 }
 
-group = "gg.minechart"
+group = "kr.minechart"
 version = "1.0.0"
 
 repositories {
