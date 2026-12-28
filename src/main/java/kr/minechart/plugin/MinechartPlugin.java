@@ -26,6 +26,7 @@ import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
@@ -61,6 +62,7 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
     private static final int MAX_EVENTS_PER_BEAT = 500;
     private static final int MAX_EVENTS_QUEUED = 5000;
     private static final int MAX_ONLINE_LIST = 2000;
+    private static final String NO_KEY = "연결 안 됨 · config.yml 의 api-key 가 비어 있어요";
 
     // ── data.yml 에 남는 것 (서버가 꺼져도 잃으면 안 되는 것) ──
     /** 접속하면 줄 보상 횟수. 키는 소문자 닉네임. */
@@ -78,7 +80,8 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
     private final Set<String> firedDonations = new LinkedHashSet<String>();
     private final Set<String> refundAcks = new LinkedHashSet<String>();
 
-    private YamlConfiguration rewards = new YamlConfiguration();
+    /** null 이면 아직 한 번도 제대로 읽지 못했다 — 그동안은 보상도, 추천 처리도 미룬다. */
+    private YamlConfiguration rewards;
     private boolean sending;
     private String lastProblem = "";
     private String status = "아직 신호를 보내지 않았어요";
@@ -89,7 +92,7 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
         if (!new File(getDataFolder(), "rewards.yml").exists()) {
             saveResource("rewards.yml", false);
         }
-        loadRewards();
+        boolean settings = loadSettings();
         loadData();
         getServer().getPluginManager().registerEvents(this, this);
         listenToVotifier();
@@ -97,7 +100,8 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
         for (Player player : Bukkit.getOnlinePlayers()) {
             queue("JOIN", player);
         }
-        if (getConfig().getString("api-key", "").isEmpty()) {
+        if (settings && getConfig().getString("api-key", "").isEmpty()) {
+            status = NO_KEY;
             getLogger().warning("api-key 가 비어 있어요. 마인차트 대시보드 › 플러그인 연동에서 받은 키를 config.yml 에 넣고 /minechart reload 하세요.");
         }
         Bukkit.getScheduler().runTaskTimer(this, new Runnable() {
@@ -118,7 +122,7 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
         if (!key.isEmpty()) {
             try {
                 post(key, payload(true).toString(), 3000);
-            } catch (IOException ignored) {
+            } catch (IOException | RuntimeException ignored) {
                 // 못 보내도 괜찮다 — 마인차트가 신호가 끊긴 것을 보고 접속 기록을 닫는다
             }
         }
@@ -145,8 +149,9 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
                 String problem = null;
                 try {
                     response = post(key, body, 5000);
-                } catch (IOException e) {
-                    problem = e.getMessage();
+                } catch (IOException | RuntimeException e) {
+                    // RuntimeException: api-url 의 포트가 틀린 것 등. 놓치면 sending 이 켜진 채 남아 신호가 영영 멈춘다
+                    problem = String.valueOf(e.getMessage());
                 }
                 final String ok = response;
                 final String failed = problem;
@@ -229,6 +234,7 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
         status = "연결됨 · " + serverName;
 
         boolean changed = false;
+        List<Player> winners = new ArrayList<Player>();
         for (JsonElement element : data.getAsJsonArray("votes")) {
             JsonObject vote = element.getAsJsonObject();
             long id = vote.get("id").getAsLong();
@@ -240,10 +246,20 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
                 changed = true;
             } else if (vote.get("overdue").getAsBoolean() && rewardsEnabled()) {
                 getLogger().info(nickname + " 님의 추천이 보티파이어로 오지 않아 마인차트에서 직접 받았어요.");
-                reward(nickname);
                 done(id);
                 changed = true;
+                Player player = hold(nickname);
+                if (player != null) {
+                    winners.add(player);
+                }
             }
+        }
+        // 주기 전에 한 번에 적는다 — 주다가 멈춰도 다음 신호에 또 주지 않고, 추천이 밀려 와도 파일은 한 번만 쓴다
+        if (changed) {
+            saveData();
+        }
+        for (Player player : winners) {
+            give(player);
         }
         if (data.has("preregJoins")) {
             for (JsonElement element : data.getAsJsonArray("preregJoins")) {
@@ -261,9 +277,6 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
             for (JsonElement element : data.getAsJsonArray("refunds")) {
                 refund(element.getAsJsonObject());
             }
-        }
-        if (changed) {
-            saveData();
         }
     }
 
@@ -472,12 +485,18 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
         if (!SERVICE.equalsIgnoreCase(service) || username.isEmpty()) {
             return;
         }
-        if (rewardsEnabled()) {
-            reward(username);
+        // api-key 없이 보상만 쓰는 서버는 마인차트의 응답이 없어 여기서 옛것을 지운다(시각순으로 쌓인다)
+        long now = System.currentTimeMillis();
+        while (!received.isEmpty() && receivedAt(received.get(0)) < now - RECEIVED_TTL_MILLIS) {
+            received.remove(0);
         }
         // 보상을 다른 플러그인이 주더라도 받았다는 것은 마인차트에 알린다
-        received.add(username.toLowerCase(Locale.ROOT) + "|" + System.currentTimeMillis());
-        saveData();
+        received.add(username.toLowerCase(Locale.ROOT) + "|" + now);
+        Player player = rewardsEnabled() ? hold(username) : null;
+        saveData(); // 주기 전에 적는다 — 주다가 멈춰도 두 번 주지 않는다
+        if (player != null) {
+            give(player);
+        }
     }
 
     private boolean takeReceived(String nickname) {
@@ -486,7 +505,7 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
         boolean found = false;
         for (Iterator<String> it = received.iterator(); it.hasNext(); ) {
             String entry = it.next();
-            if (Long.parseLong(entry.substring(entry.lastIndexOf('|') + 1)) < expired) {
+            if (receivedAt(entry) < expired) {
                 it.remove();
             } else if (!found && entry.startsWith(prefix)) {
                 it.remove();
@@ -496,20 +515,28 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
         return found;
     }
 
-    private void reward(String username) {
+    private static long receivedAt(String entry) {
+        return Long.parseLong(entry.substring(entry.lastIndexOf('|') + 1));
+    }
+
+    /**
+     * 추천 하나의 보상을 누구에게 줄지 정한다. 저장은 부른 쪽이 한다.
+     *
+     * @return 지금 줄 수 있는 사람. 접속해 있지 않거나 rewards.yml 을 아직 읽지 못했으면 보관하고 null
+     */
+    private Player hold(String username) {
         Player player = Bukkit.getPlayerExact(username);
-        if (player != null) {
-            give(player);
-            return;
+        if (player != null && rewards != null) {
+            return player;
         }
         String key = username.toLowerCase(Locale.ROOT);
         Integer count = held.get(key);
         held.put(key, count == null ? 1 : count + 1);
-        saveData();
+        return null;
     }
 
     private void giveHeld(Player player) {
-        if (!player.isOnline()) {
+        if (!player.isOnline() || rewards == null) {
             return;
         }
         Integer count = held.remove(player.getName().toLowerCase(Locale.ROOT));
@@ -524,8 +551,14 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
 
     private void give(Player player) {
         for (String command : rewards.getStringList("commands")) {
-            if (!command.trim().isEmpty()) {
+            if (command.trim().isEmpty()) {
+                continue;
+            }
+            try {
                 Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command.replace("{player}", player.getName()));
+            } catch (RuntimeException e) {
+                // 명령어 하나가 오류를 내도 나머지 보상은 준다
+                getLogger().log(java.util.logging.Level.WARNING, "보상 명령어가 오류를 냈어요. rewards.yml 을 확인하세요: " + command, e);
             }
         }
         for (Map<?, ?> item : rewards.getMapList("items")) {
@@ -559,8 +592,36 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
 
     // ── 설정 · 저장 ──────────────────────────────────────────
 
-    private void loadRewards() {
-        rewards = YamlConfiguration.loadConfiguration(new File(getDataFolder(), "rewards.yml"));
+    /**
+     * config.yml · rewards.yml 을 읽는다. 문법이 틀리면 지금 쓰던 설정을 그대로 둔다 — {@code loadConfiguration} 은 틀린 파일을
+     * 빈 설정으로 읽어서, 추천을 보상 없이 '지급 완료'로 넘기거나 키가 사라져 신호가 끊긴다.
+     *
+     * @return 다 읽었으면 true
+     */
+    private boolean loadSettings() {
+        // 처음 켤 때 config.yml 이 깨져 있으면 vote-rewards.enabled 도 모른다. 보상은 고칠 때까지 보관한다
+        try {
+            new YamlConfiguration().load(new File(getDataFolder(), "config.yml"));
+            reloadConfig();
+        } catch (IOException | InvalidConfigurationException e) {
+            return broken("config.yml — " + e.getMessage());
+        }
+        try {
+            YamlConfiguration loaded = new YamlConfiguration();
+            loaded.load(new File(getDataFolder(), "rewards.yml"));
+            rewards = loaded;
+        } catch (IOException | InvalidConfigurationException e) {
+            return broken("rewards.yml — " + e.getMessage());
+        }
+        return true;
+    }
+
+    private boolean broken(String reason) {
+        getLogger().severe("설정 파일을 읽지 못했어요. 따옴표와 들여쓰기를 확인하고 /minechart reload 하세요.\n" + reason);
+        if (rewards == null) {
+            status = "연결 안 됨 · 설정 파일을 읽지 못했어요(콘솔 확인)";
+        }
+        return false;
     }
 
     private void loadData() {
@@ -570,7 +631,7 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
         if (file.exists()) {
             try {
                 data.load(file);
-            } catch (IOException | org.bukkit.configuration.InvalidConfigurationException e) {
+            } catch (IOException | InvalidConfigurationException e) {
                 getLogger().severe("data.yml 을 읽지 못했어요. 보관 중인 보상을 불러오지 못했어요: " + e.getMessage());
             }
         }
@@ -605,9 +666,17 @@ public final class MinechartPlugin extends JavaPlugin implements Listener {
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (args.length == 1 && args[0].equalsIgnoreCase("reload")) {
-            reloadConfig();
-            loadRewards();
+            if (!loadSettings()) {
+                sender.sendMessage("[마인차트] 설정 파일을 읽지 못했어요. 이전 설정을 그대로 써요. 따옴표와 들여쓰기를 확인하세요(자세한 내용은 콘솔).");
+                return true;
+            }
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                giveHeld(player); // 설정을 못 읽는 동안 보관한 보상
+            }
             sender.sendMessage("[마인차트] 설정을 다시 읽었어요.");
+            if (getConfig().getString("api-key", "").isEmpty()) {
+                status = NO_KEY;
+            }
             heartbeat();
             return true;
         }

@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "kr.minechart"
-version = "1.0.0"
+version = "1.0.1"
 
 repositories {
     mavenCentral()
@@ -28,6 +28,7 @@ tasks.withType<JavaCompile> {
 
 tasks.processResources {
     filteringCharset = "UTF-8"
+    inputs.property("version", project.version) // 없으면 버전만 바꿨을 때 plugin.yml 을 다시 만들지 않는다
     filesMatching("plugin.yml") { expand("version" to project.version) }
 }
 
